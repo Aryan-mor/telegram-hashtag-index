@@ -17,7 +17,9 @@ import (
 
 const (
 	// maxSubs is how many patterns one sender may subscribe to.
-	maxSubs = 20
+	maxSubs = 500
+	// maxButtons keeps the keyboard under a notice short enough for Telegram to accept.
+	maxButtons = 20
 	// notifyEvery is the pause between two rounds of notices. Links that arrive within it share
 	// one message.
 	notifyEvery = 5 * time.Second
@@ -45,8 +47,14 @@ func (f From) addr() string {
 // subscription handles /subscribe and /unsubscribe.
 func (s *Service) subscription(ctx context.Context, from From, cmd, args string) string {
 	f := strings.Fields(args)
-	if len(f) == 0 && cmd == "/subscribe" {
-		return s.listSubscriptions(ctx, from)
+	if cmd == "/subscribe" {
+		if len(f) == 0 {
+			return s.listSubscriptions(ctx, from, 0)
+		}
+		// "next: /subscribe 400" continues a long list.
+		if n, err := strconv.Atoi(f[0]); err == nil && n > 0 && len(f) == 1 {
+			return s.listSubscriptions(ctx, from, n)
+		}
 	}
 	if len(f) != 1 || !strings.HasPrefix(f[0], "#") {
 		return "usage: " + cmd + " #tag"
@@ -78,7 +86,8 @@ func (s *Service) subscription(ctx context.Context, from From, cmd, args string)
 	return "subscribed to #" + p.Text + ". New links come to your private chat with me"
 }
 
-func (s *Service) listSubscriptions(ctx context.Context, from From) string {
+// listSubscriptions shows the sender's patterns after the first skip, as many as fit in a reply.
+func (s *Service) listSubscriptions(ctx context.Context, from From, skip int) string {
 	if !s.mayRead(from) {
 		return rateLimited
 	}
@@ -86,10 +95,19 @@ func (s *Service) listSubscriptions(ctx context.Context, from From) string {
 	if err != nil {
 		return "error: try again later"
 	}
-	if len(patterns) == 0 {
+	if skip >= len(patterns) {
 		return "none"
 	}
-	return "subscriptions:\n#" + strings.Join(patterns, "\n#")
+	var b strings.Builder
+	b.WriteString("subscriptions:")
+	for i, p := range patterns[skip:] {
+		if b.Len()+len(p)+2 > maxReply {
+			fmt.Fprintf(&b, "\nnext: /subscribe %d", skip+i)
+			break
+		}
+		b.WriteString("\n#" + p)
+	}
+	return b.String()
 }
 
 // Press handles a button under a notice and returns the note to show. The button's data is the
@@ -109,6 +127,9 @@ func (s *Service) Press(ctx context.Context, from From, data string) string {
 func unsubscribeButtons(patterns []string, links []store.Link) []Button {
 	var out []Button
 	for _, p := range patterns {
+		if len(out) == maxButtons {
+			break
+		}
 		glob := p
 		if !strings.Contains(p, "*") {
 			glob += "*"

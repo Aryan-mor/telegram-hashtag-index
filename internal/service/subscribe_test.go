@@ -64,7 +64,7 @@ func TestSubscribersHearAboutEachNewPostOnce(t *testing.T) {
 }
 
 func TestSubscribeListUnsubscribeAndLimit(t *testing.T) {
-	r := newRig(t, nil)
+	r := newRig(t, func(c *Config) { c.QueriesPerMin = 0 })
 	if got := r.say(writer, true, "/subscribe #tm_m"); !strings.Contains(got, "not allowed") {
 		t.Errorf("writer subscribed: %q", got)
 	}
@@ -72,20 +72,35 @@ func TestSubscribeListUnsubscribeAndLimit(t *testing.T) {
 		t.Errorf("short wildcard: %q", got)
 	}
 	for i := 0; i < maxSubs; i++ {
-		r.say(reader, false, fmt.Sprintf("/subscribe #tag_%02d", i))
+		r.say(reader, false, fmt.Sprintf("/subscribe #tag_%03d", i))
 	}
 	if got := r.say(reader, false, "/subscribe #one_more"); !strings.Contains(got, "at most") {
 		t.Errorf("over the limit: %q", got)
 	}
-	if got := r.say(reader, false, "/subscribe #tag_00"); !strings.HasPrefix(got, "subscribed") {
+	if got := r.say(reader, false, "/subscribe #tag_000"); !strings.HasPrefix(got, "subscribed") {
 		t.Errorf("repeat at the limit: %q", got)
 	}
-	r.now = r.now.Add(notifyEvery * 60)
-	if got := r.say(reader, false, "/unsubscribe #tag_00"); got != "unsubscribed from #tag_00" {
+	if got := r.say(reader, false, "/unsubscribe #tag_000"); got != "unsubscribed from #tag_000" {
 		t.Errorf("unsubscribe: %q", got)
 	}
-	if got := r.say(reader, false, "/subscribe"); !strings.HasPrefix(got, "subscriptions:\n#tag_01\n") {
-		t.Errorf("list: %q", got)
+	// A long list comes in replies Telegram accepts, and the next lines lead through all of it.
+	var listed []string
+	for cmd := "/subscribe"; cmd != ""; {
+		got := r.say(reader, false, cmd)
+		if len(got) > 4096 {
+			t.Fatalf("reply of %d characters", len(got))
+		}
+		cmd = ""
+		for _, ln := range strings.Split(got, "\n") {
+			if next, ok := strings.CutPrefix(ln, "next: "); ok {
+				cmd = next
+			} else if strings.HasPrefix(ln, "#") {
+				listed = append(listed, ln)
+			}
+		}
+	}
+	if len(listed) != maxSubs-1 || listed[0] != "#tag_001" || listed[len(listed)-1] != fmt.Sprintf("#tag_%03d", maxSubs-1) {
+		t.Errorf("listed %d: %v", len(listed), listed)
 	}
 }
 
@@ -166,5 +181,18 @@ func TestNoticeButtonsUnsubscribe(t *testing.T) {
 	}
 	if got := r.say(reader, false, "/subscribe"); got != "subscriptions:\n#tm_m\n#tm_tv" {
 		t.Fatal(got)
+	}
+}
+
+func TestNoticeHasNoMoreThanMaxButtons(t *testing.T) {
+	r := newRig(t, nil)
+	name := strings.Repeat("a", maxButtons+5)
+	for i := 1; i <= len(name); i++ {
+		r.say(reader, false, "/subscribe #"+name[:i])
+	}
+	r.say(writer, true, "/add #"+name+" https://t.me/chan1/1")
+	r.verify("video")
+	if out, err := r.notify(nil); err != nil || len(out.buttons["3"]) != maxButtons {
+		t.Fatalf("%d buttons, err %v", len(out.buttons["3"]), err)
 	}
 }

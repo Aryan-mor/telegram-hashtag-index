@@ -46,7 +46,7 @@ Only public post links are accepted: `https://t.me/<channel>/<id>`. Private link
 Anyone who may search may subscribe, people and bots alike. The hashtag follows the search rules:
 `#tm_tv_5` also covers longer tags that start with it, and `*` is a wildcard after at least 6
 characters (`/subscribe #tm_tv_5_*_fa`). Regular expressions are not supported. One sender may
-hold 20 subscriptions.
+hold 500 subscriptions. A long list comes in parts, each ending with a `next: /subscribe ...` line.
 
 A notice looks like this, with up to 30 links (`PAGE_SIZE`) in one message:
 
@@ -57,7 +57,7 @@ https://t.me/chan1/11 video #tm_tv_5_1_3_en_fa
 ```
 
 - Under a notice there is an `Unsubscribe #tag` button for each of your subscriptions that brought a
-  link in it. Bots, which cannot press buttons, send `/unsubscribe #tag`.
+  link in it, 20 buttons at most. Bots, which cannot press buttons, send `/unsubscribe #tag`.
 - A link is announced after the verifier has confirmed it, never while it is pending.
 - A post is announced to you once, even if several of its hashtags or your subscriptions match.
   `/recheck` does not announce old links again.
