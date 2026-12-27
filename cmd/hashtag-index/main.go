@@ -119,14 +119,24 @@ func serve(ctx context.Context, log *slog.Logger) error {
 
 	log.Info("bot running")
 	return bot.Run(ctx, func(ctx context.Context, from botapi.User, text string) string {
-		return svc.Handle(ctx, service.From{ID: from.ID, IsBot: from.IsBot, Username: from.Username}, text)
+		return svc.Handle(ctx, sender(from), text)
+	}, func(ctx context.Context, from botapi.User, data string) string {
+		return svc.Press(ctx, sender(from), data)
 	}, log)
+}
+
+func sender(u botapi.User) service.From {
+	return service.From{ID: u.ID, IsBot: u.IsBot, Username: u.Username}
 }
 
 // notifier sends notices through the bot and tells the service which chats are closed to it.
 func notifier(bot *botapi.Client) service.Sender {
-	return func(ctx context.Context, addr, text string) error {
-		err := bot.Send(ctx, addr, text)
+	return func(ctx context.Context, addr, text string, buttons []service.Button) error {
+		row := make([]botapi.Button, len(buttons))
+		for i, b := range buttons {
+			row[i] = botapi.Button(b)
+		}
+		err := bot.Send(ctx, addr, text, row...)
 		if errors.Is(err, botapi.ErrUnreachable) {
 			return fmt.Errorf("%w: %w", service.ErrUnreachable, err)
 		}

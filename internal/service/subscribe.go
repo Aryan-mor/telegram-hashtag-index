@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,8 +25,11 @@ const (
 	sendGap = 50 * time.Millisecond
 )
 
-// Sender sends one notice to a chat: a numeric id, or "@name" for a bot.
-type Sender func(ctx context.Context, addr, text string) error
+// Sender sends one notice and its buttons to a chat: a numeric id, or "@name" for a bot.
+type Sender func(ctx context.Context, addr, text string, buttons []Button) error
+
+// Button is one inline button under a notice.
+type Button struct{ Text, Data string }
 
 // ErrUnreachable is what a Sender returns for a chat that takes no message from the bot.
 var ErrUnreachable = errors.New("subscriber unreachable")
@@ -87,6 +92,35 @@ func (s *Service) listSubscriptions(ctx context.Context, from From) string {
 	return "subscriptions:\n#" + strings.Join(patterns, "\n#")
 }
 
+// Press handles a button under a notice and returns the note to show. The button's data is the
+// pattern alone, because Telegram allows 64 bytes and a pattern may use all of them.
+func (s *Service) Press(ctx context.Context, from From, data string) string {
+	role, err := s.role(ctx, from.ID)
+	if err != nil {
+		return "error: try again later"
+	}
+	if role&store.RoleRead == 0 {
+		return ""
+	}
+	return s.subscription(ctx, from, "/unsubscribe", "#"+data)
+}
+
+// unsubscribeButtons offers one button for each pattern that brought a link in a notice.
+func unsubscribeButtons(patterns []string, links []store.Link) []Button {
+	var out []Button
+	for _, p := range patterns {
+		glob := p
+		if !strings.Contains(p, "*") {
+			glob += "*"
+		}
+		// Tags and patterns hold only a-z, 0-9, _ and *, so path.Match reads them as the database does.
+		if slices.ContainsFunc(links, func(l store.Link) bool { ok, _ := path.Match(glob, l.Tag); return ok }) {
+			out = append(out, Button{Text: "Unsubscribe #" + p, Data: p})
+		}
+	}
+	return out
+}
+
 // RunNotifier announces new links until ctx ends.
 func (s *Service) RunNotifier(ctx context.Context, send Sender, log *slog.Logger) {
 	for ctx.Err() == nil {
@@ -128,8 +162,12 @@ func (s *Service) notifyOne(ctx context.Context, sub store.Subscriber, send Send
 	if role&store.RoleRead == 0 {
 		return s.st.MarkSent(ctx, sub.User, links, s.cfg.Now())
 	}
+	patterns, err := s.st.Patterns(ctx, sub.User)
+	if err != nil {
+		return err
+	}
 	text, fit := notice(links)
-	err = send(ctx, sub.Addr, text)
+	err = send(ctx, sub.Addr, text, unsubscribeButtons(patterns, links[:fit]))
 	if err != nil && !errors.Is(err, ErrUnreachable) {
 		return err
 	}

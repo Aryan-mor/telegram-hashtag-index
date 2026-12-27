@@ -33,10 +33,24 @@ func New(token string) *Client {
 	}
 }
 
-// Update is one incoming event. Only plain messages are read.
+// Update is one incoming event: a plain message or a button press.
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message"`
+	UpdateID int64          `json:"update_id"`
+	Message  *Message       `json:"message"`
+	Callback *CallbackQuery `json:"callback_query"`
+}
+
+// CallbackQuery is a press of an inline button.
+type CallbackQuery struct {
+	ID   string `json:"id"`
+	From User   `json:"from"`
+	Data string `json:"data"`
+}
+
+// Button is one inline button. Data is what a press sends back, at most 64 bytes.
+type Button struct {
+	Text string `json:"text"`
+	Data string `json:"callback_data"`
 }
 
 // Message is a chat message.
@@ -123,7 +137,7 @@ func (c *Client) Updates(ctx context.Context, offset int64, timeoutSec int) ([]U
 	res, err := c.call(ctx, "getUpdates", map[string]any{
 		"offset":          offset,
 		"timeout":         timeoutSec,
-		"allowed_updates": []string{"message"},
+		"allowed_updates": []string{"message", "callback_query"},
 	})
 	if err != nil {
 		return nil, err
@@ -133,21 +147,38 @@ func (c *Client) Updates(ctx context.Context, offset int64, timeoutSec int) ([]U
 }
 
 // Send sends a plain text message to a chat, given as a numeric id or an "@username". Link
-// previews are turned off.
-func (c *Client) Send(ctx context.Context, chatID any, text string) error {
-	_, err := c.call(ctx, "sendMessage", map[string]any{
+// previews are turned off. Each button gets its own row under the message.
+func (c *Client) Send(ctx context.Context, chatID any, text string, buttons ...Button) error {
+	body := map[string]any{
 		"chat_id":              chatID,
 		"text":                 text,
 		"link_preview_options": map[string]any{"is_disabled": true},
-	})
+	}
+	if len(buttons) > 0 {
+		rows := make([][]Button, len(buttons))
+		for i, b := range buttons {
+			rows[i] = []Button{b}
+		}
+		body["reply_markup"] = map[string]any{"inline_keyboard": rows}
+	}
+	_, err := c.call(ctx, "sendMessage", body)
+	return err
+}
+
+// Answer closes a button press with a short note. An empty note shows nothing.
+func (c *Client) Answer(ctx context.Context, callbackID, text string) error {
+	_, err := c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": callbackID, "text": text})
 	return err
 }
 
 // Handler answers one message. An empty reply means stay silent.
 type Handler func(ctx context.Context, from User, text string) string
 
-// Run polls until ctx ends and sends each reply.
-func (c *Client) Run(ctx context.Context, h Handler, log *slog.Logger) error {
+// PressHandler acts on one button press and returns the note to show.
+type PressHandler func(ctx context.Context, from User, data string) string
+
+// Run polls until ctx ends, sends each reply and answers each button press.
+func (c *Client) Run(ctx context.Context, h Handler, press PressHandler, log *slog.Logger) error {
 	var offset int64
 	wait := time.Second
 	for ctx.Err() == nil {
@@ -166,6 +197,12 @@ func (c *Client) Run(ctx context.Context, h Handler, log *slog.Logger) error {
 		wait = time.Second
 		for _, u := range ups {
 			offset = u.UpdateID + 1
+			if q := u.Callback; q != nil {
+				if err := c.Answer(ctx, q.ID, press(ctx, q.From, q.Data)); err != nil {
+					log.Warn("answer failed", "err", err)
+				}
+				continue
+			}
 			m := u.Message
 			if m == nil || m.From == nil || m.Text == "" {
 				continue

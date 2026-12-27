@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,18 +13,20 @@ import (
 
 // outbox records notices. A chat listed in fail gets that error instead.
 type outbox struct {
-	sent map[string][]string
-	fail map[string]error
+	sent    map[string][]string
+	buttons map[string][]Button
+	fail    map[string]error
 }
 
 // notify runs one round and returns what it sent.
 func (r *rig) notify(fail map[string]error) (outbox, error) {
-	out := outbox{sent: map[string][]string{}, fail: fail}
-	err := r.svc.Notify(context.Background(), func(_ context.Context, addr, text string) error {
+	out := outbox{sent: map[string][]string{}, buttons: map[string][]Button{}, fail: fail}
+	err := r.svc.Notify(context.Background(), func(_ context.Context, addr, text string, buttons []Button) error {
 		if err := out.fail[addr]; err != nil {
 			return err
 		}
 		out.sent[addr] = append(out.sent[addr], text)
+		out.buttons[addr] = buttons
 		return nil
 	})
 	return out, err
@@ -130,5 +133,38 @@ func TestFailedSends(t *testing.T) {
 	}
 	if got := r.say(reader, false, "/subscribe"); got != "subscriptions:\n#tm_m" {
 		t.Fatalf("subscription lost: %q", got)
+	}
+}
+
+func TestNoticeButtonsUnsubscribe(t *testing.T) {
+	r := newRig(t, nil)
+	for _, p := range []string{"#tm_m", "#tm_m_6*", "#tm_tv"} {
+		r.say(reader, false, "/subscribe "+p)
+	}
+	r.say(writer, true, "/add #tm_m_603 https://t.me/chan1/1")
+	r.verify("video")
+	out, err := r.notify(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the patterns that brought this link get a button.
+	want := []Button{{Text: "Unsubscribe #tm_m", Data: "tm_m"}, {Text: "Unsubscribe #tm_m_6*", Data: "tm_m_6*"}}
+	if got := out.buttons["3"]; !slices.Equal(got, want) {
+		t.Fatalf("buttons %v", got)
+	}
+	press := func(id int64, data string) string {
+		return r.svc.Press(context.Background(), From{ID: id}, data)
+	}
+	if got := press(writer, "tm_m"); got != "" {
+		t.Fatalf("a sender who may not search pressed: %q", got)
+	}
+	if got := press(admin, "tm_m"); got != "not found" {
+		t.Fatalf("someone else's subscription: %q", got)
+	}
+	if got := press(reader, "tm_m_6*"); got != "unsubscribed from #tm_m_6*" {
+		t.Fatal(got)
+	}
+	if got := r.say(reader, false, "/subscribe"); got != "subscriptions:\n#tm_m\n#tm_tv" {
+		t.Fatal(got)
 	}
 }
