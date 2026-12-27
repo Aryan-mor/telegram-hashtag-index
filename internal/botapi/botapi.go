@@ -48,8 +48,9 @@ type Message struct {
 
 // User is the sender.
 type User struct {
-	ID    int64 `json:"id"`
-	IsBot bool  `json:"is_bot"`
+	ID       int64  `json:"id"`
+	IsBot    bool   `json:"is_bot"`
+	Username string `json:"username"`
 }
 
 // Chat is where the message was sent.
@@ -65,6 +66,9 @@ type envelope struct {
 		RetryAfter int `json:"retry_after"`
 	} `json:"parameters"`
 }
+
+// ErrUnreachable means the chat takes no message from this bot, for example after a block.
+var ErrUnreachable = errors.New("chat unreachable")
 
 // call posts a JSON request. The token is cut out of every error text.
 func (c *Client) call(ctx context.Context, method string, body any) (json.RawMessage, error) {
@@ -102,7 +106,11 @@ func (c *Client) call(ctx context.Context, method string, body any) (json.RawMes
 				return nil, ctx.Err()
 			}
 		}
-		return nil, fmt.Errorf("%s: %s", method, env.Description)
+		err = fmt.Errorf("%s: %s", method, env.Description)
+		if resp.StatusCode == http.StatusForbidden || strings.Contains(env.Description, "chat not found") {
+			err = fmt.Errorf("%w: %w", ErrUnreachable, err)
+		}
+		return nil, err
 	}
 }
 
@@ -124,8 +132,9 @@ func (c *Client) Updates(ctx context.Context, offset int64, timeoutSec int) ([]U
 	return out, json.Unmarshal(res, &out)
 }
 
-// Send sends a plain text message. Link previews are turned off.
-func (c *Client) Send(ctx context.Context, chatID int64, text string) error {
+// Send sends a plain text message to a chat, given as a numeric id or an "@username". Link
+// previews are turned off.
+func (c *Client) Send(ctx context.Context, chatID any, text string) error {
 	_, err := c.call(ctx, "sendMessage", map[string]any{
 		"chat_id":              chatID,
 		"text":                 text,
@@ -135,7 +144,7 @@ func (c *Client) Send(ctx context.Context, chatID int64, text string) error {
 }
 
 // Handler answers one message. An empty reply means stay silent.
-type Handler func(ctx context.Context, userID int64, isBot bool, text string) string
+type Handler func(ctx context.Context, from User, text string) string
 
 // Run polls until ctx ends and sends each reply.
 func (c *Client) Run(ctx context.Context, h Handler, log *slog.Logger) error {
@@ -161,7 +170,7 @@ func (c *Client) Run(ctx context.Context, h Handler, log *slog.Logger) error {
 			if m == nil || m.From == nil || m.Text == "" {
 				continue
 			}
-			reply := h(ctx, m.From.ID, m.From.IsBot, m.Text)
+			reply := h(ctx, *m.From, m.Text)
 			if reply == "" {
 				continue
 			}

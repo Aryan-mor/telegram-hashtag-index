@@ -115,10 +115,23 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	go runVerifier(ctx, st, log)
 
 	bot := botapi.New(token)
+	go svc.RunNotifier(ctx, notifier(bot), log)
+
 	log.Info("bot running")
-	return bot.Run(ctx, func(ctx context.Context, id int64, isBot bool, text string) string {
-		return svc.Handle(ctx, service.From{ID: id, IsBot: isBot}, text)
+	return bot.Run(ctx, func(ctx context.Context, from botapi.User, text string) string {
+		return svc.Handle(ctx, service.From{ID: from.ID, IsBot: from.IsBot, Username: from.Username}, text)
 	}, log)
+}
+
+// notifier sends notices through the bot and tells the service which chats are closed to it.
+func notifier(bot *botapi.Client) service.Sender {
+	return func(ctx context.Context, addr, text string) error {
+		err := bot.Send(ctx, addr, text)
+		if errors.Is(err, botapi.ErrUnreachable) {
+			return fmt.Errorf("%w: %w", service.ErrUnreachable, err)
+		}
+		return err
+	}
 }
 
 // runVerifier keeps the user account connected and checks pending links. Links stay

@@ -9,7 +9,8 @@ hashtag without joining the channel it lives in.
 
 Other bots send it `#tag link` pairs. Other bots (or people) send it a hashtag and get the links
 back, newest first, page by page. A signed-in user account checks every link in the background
-and records what the post holds (video, audio, document, ...).
+and records what the post holds (video, audio, document, ...). A bot or a person can also
+[subscribe](#subscriptions) to a hashtag and be messaged when a new link arrives.
 
 ## Use
 
@@ -25,6 +26,9 @@ Everything is a message to the bot. Only members get answers; everyone else gets
 | `/q #tag [options] 4812` | Next page. The reply ends with `next: ...`, copy that line. |
 | `/q #tm_tv_322280_1_6*` | Wildcard. `*` matches any run of characters. |
 | `/q #tm_tv_322280_1_6_*_fa` | Wildcards also work in the middle. |
+| `/subscribe #tag` | Messages you each new verified link under the hashtag. |
+| `/subscribe` | Lists your subscriptions. |
+| `/unsubscribe #tag` | Stops one subscription. |
 
 Each result line is `link kind #tag`, for example `https://t.me/chan1/10 video #tm_tv_5_1_2_en_fa`.
 
@@ -37,6 +41,33 @@ not supported on purpose.
 Only public post links are accepted: `https://t.me/<channel>/<id>`. Private links
 (`t.me/c/...`) are rejected with an error.
 
+### Subscriptions
+
+Anyone who may search may subscribe, people and bots alike. The hashtag follows the search rules:
+`#tm_tv_5` also covers longer tags that start with it, and `*` is a wildcard after at least 6
+characters (`/subscribe #tm_tv_5_*_fa`). Regular expressions are not supported. One sender may
+hold 20 subscriptions.
+
+A notice looks like this, with up to 30 links (`PAGE_SIZE`) in one message:
+
+```
+new links:
+https://t.me/chan1/10 video #tm_tv_5_1_2_en_fa
+https://t.me/chan1/11 video #tm_tv_5_1_3_en_fa
+```
+
+- A link is announced after the verifier has confirmed it, never while it is pending.
+- A post is announced to you once, even if several of its hashtags or your subscriptions match.
+  `/recheck` does not announce old links again.
+- Links that existed before you subscribed are not sent. Use `/q` to read them.
+- Notices wait in a queue in the database, so a restart loses none. A send that fails for a passing
+  reason is tried again. If your chat refuses the message (for example you blocked the bot), those
+  links are dropped and the subscription stays.
+- Notices go to your private chat with the bot, also when you subscribed in a group. A person has
+  to open that chat and press Start once.
+- A subscribing bot needs bot-to-bot communication turned on in @BotFather, and so does this bot.
+  It is reached by its `@username`.
+
 ### Admin commands
 
 `/allow <id> write|read|both`, `/deny <id>`, `/purge <id>` (removes the member and all links they
@@ -48,7 +79,8 @@ added), `/del #tag link`, `/recheck <kind>` (queue verified links of that kind f
   `ITEMS_PER_MIN` and `QUERIES_PER_MIN`). A tag holds at most 100 links, and one sender may own 10 of
   them (`MAX_PER_TAG`, `MAX_PER_SENDER`; admins have no such limit). Dead links do not count.
 - The bot answers commands only. It never answers plain text, so two bots cannot start a
-  conversation with it, and no reply starts with `/` or `#`.
+  conversation with it. No reply or notice starts with `/` or `#`. The only messages it sends on
+  its own are [subscription](#subscriptions) notices.
 - Send many links in one message instead of many messages. One message can hold 30 lines.
 
 ## Verification

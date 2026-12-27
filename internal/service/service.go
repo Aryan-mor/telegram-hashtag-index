@@ -1,5 +1,5 @@
-// Package service turns one incoming message into one reply. It knows nothing about the
-// Bot API, so it can be tested without a network.
+// Package service turns one incoming message into one reply, and announces new links to
+// subscribers. It knows nothing about the Bot API, so it can be tested without a network.
 package service
 
 import (
@@ -44,6 +44,8 @@ type Config struct {
 type From struct {
 	ID    int64
 	IsBot bool
+	// Username is the sender's public name without "@". It may be empty.
+	Username string
 }
 
 // Service answers messages.
@@ -129,6 +131,11 @@ func (s *Service) Handle(ctx context.Context, from From, text string) string {
 			return "not allowed to search"
 		}
 		return s.query(ctx, from, rest)
+	case "/subscribe", "/unsubscribe":
+		if role&store.RoleRead == 0 {
+			return "not allowed to search"
+		}
+		return s.subscription(ctx, from, cmd, rest)
 	case "/del", "/allow", "/deny", "/purge", "/stats", "/recheck":
 		if !admin {
 			return ""
@@ -156,6 +163,8 @@ const helpText = `commands:
 #tag  or  /q #tag [kind:video,audio] [all] [cursor]
 /create   (I ask for the hashtags, then the link)
 /create #tag1 #tag2 https://t.me/channel/123   (one message, several lines allowed)
+/subscribe #tag   (I message you when a new link under it is verified; alone it lists yours)
+/unsubscribe #tag
 every hashtag must be visible on the linked post, or the link is rejected
 tags use a-z 0-9 _ ; a tag also matches longer tags that start with it ; * is a wildcard after at least 6 characters
 kinds: video audio voice document photo animation sticker text other`
@@ -301,8 +310,8 @@ func (s *Service) query(ctx context.Context, from From, args string) string {
 	if !havePattern {
 		return "usage: /q #tag [kind:video,audio] [all] [cursor]"
 	}
-	if s.lim.take("r:"+strconv.FormatInt(from.ID, 10), 1, s.cfg.QueriesPerMin, s.cfg.Now()) == 0 {
-		return "over the rate limit, try again in a minute"
+	if !s.mayRead(from) {
+		return rateLimited
 	}
 	q.Limit = s.cfg.PageSize
 	links, more, err := s.st.Find(ctx, q)
@@ -315,10 +324,7 @@ func (s *Service) query(ctx context.Context, from From, args string) string {
 	var b strings.Builder
 	last := links[0].ID
 	for i, l := range links {
-		line := l.Ref().String() + " " + kindOrDash(l.Kind) + " #" + l.Tag
-		if l.Status == store.StatusPending {
-			line += " unverified"
-		}
+		line := resultLine(l)
 		if b.Len()+len(line)+1 > maxReply {
 			more = true
 			break
@@ -338,6 +344,22 @@ func (s *Service) query(ctx context.Context, from From, args string) string {
 		b.WriteString(next + " " + strconv.FormatInt(last, 10))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+const rateLimited = "over the rate limit, try again in a minute"
+
+// mayRead takes one token from the sender's budget for searches and subscriptions.
+func (s *Service) mayRead(from From) bool {
+	return s.lim.take("r:"+strconv.FormatInt(from.ID, 10), 1, s.cfg.QueriesPerMin, s.cfg.Now()) == 1
+}
+
+// resultLine is how one link reads in a search reply and in a notice.
+func resultLine(l store.Link) string {
+	line := l.Ref().String() + " " + kindOrDash(l.Kind) + " #" + l.Tag
+	if l.Status == store.StatusPending {
+		line += " unverified"
+	}
+	return line
 }
 
 func kindOrDash(k string) string {

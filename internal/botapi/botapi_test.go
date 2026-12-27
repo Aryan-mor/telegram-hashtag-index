@@ -3,6 +3,7 @@ package botapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -61,12 +62,12 @@ func TestRunRepliesAndSkipsSilence(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	c.Run(ctx, func(_ context.Context, id int64, isBot bool, text string) string {
+	c.Run(ctx, func(_ context.Context, from User, text string) string {
 		if text == "quiet" {
 			return ""
 		}
-		if !isBot || id != 5 {
-			t.Errorf("sender %d bot=%v", id, isBot)
+		if !from.IsBot || from.ID != 5 {
+			t.Errorf("sender %d bot=%v", from.ID, from.IsBot)
 		}
 		return "reply to " + text
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -102,5 +103,30 @@ func TestRetryAfterAndTokenScrub(t *testing.T) {
 	err := c.Send(context.Background(), 1, "x")
 	if err == nil || strings.Contains(err.Error(), "SECRET") {
 		t.Fatalf("error leaks the token: %v", err)
+	}
+}
+
+func TestSendTellsUnreachableChatsApart(t *testing.T) {
+	status, desc := 0, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		io.WriteString(w, `{"ok":false,"description":"`+desc+`"}`)
+	}))
+	defer srv.Close()
+	c := New("123:SECRET")
+	c.base = srv.URL
+	for _, tc := range []struct {
+		status      int
+		desc        string
+		unreachable bool
+	}{
+		{403, "Forbidden: bot was blocked by the user", true},
+		{400, "Bad Request: chat not found", true},
+		{500, "Internal Server Error", false},
+	} {
+		status, desc = tc.status, tc.desc
+		if err := c.Send(context.Background(), "@some_bot", "x"); errors.Is(err, ErrUnreachable) != tc.unreachable {
+			t.Errorf("%s: unreachable=%v, err=%v", tc.desc, !tc.unreachable, err)
+		}
 	}
 }

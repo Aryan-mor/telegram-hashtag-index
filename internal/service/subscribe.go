@@ -1,0 +1,158 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Aryan-mor/telegram-hashtag-index/internal/store"
+	"github.com/Aryan-mor/telegram-hashtag-index/internal/tag"
+)
+
+const (
+	// maxSubs is how many patterns one sender may subscribe to.
+	maxSubs = 20
+	// notifyEvery is the pause between two rounds of notices. Links that arrive within it share
+	// one message.
+	notifyEvery = 5 * time.Second
+	// sendGap keeps notices under Telegram's limit of about 30 messages per second.
+	sendGap = 50 * time.Millisecond
+)
+
+// Sender sends one notice to a chat: a numeric id, or "@name" for a bot.
+type Sender func(ctx context.Context, addr, text string) error
+
+// ErrUnreachable is what a Sender returns for a chat that takes no message from the bot.
+var ErrUnreachable = errors.New("subscriber unreachable")
+
+// addr is where notices for a sender go. Telegram addresses a bot by its username.
+func (f From) addr() string {
+	if f.IsBot && f.Username != "" {
+		return "@" + f.Username
+	}
+	return strconv.FormatInt(f.ID, 10)
+}
+
+// subscription handles /subscribe and /unsubscribe.
+func (s *Service) subscription(ctx context.Context, from From, cmd, args string) string {
+	f := strings.Fields(args)
+	if len(f) == 0 && cmd == "/subscribe" {
+		return s.listSubscriptions(ctx, from)
+	}
+	if len(f) != 1 || !strings.HasPrefix(f[0], "#") {
+		return "usage: " + cmd + " #tag"
+	}
+	p, err := tag.ParsePattern(f[0])
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if !s.mayRead(from) {
+		return rateLimited
+	}
+	if cmd == "/unsubscribe" {
+		ok, err := s.st.Unsubscribe(ctx, from.ID, p.Text)
+		if err != nil {
+			return "error: try again later"
+		}
+		if !ok {
+			return "not found"
+		}
+		return "unsubscribed from #" + p.Text
+	}
+	ok, err := s.st.Subscribe(ctx, from.ID, p.Text, from.addr(), maxSubs)
+	if err != nil {
+		return "error: try again later"
+	}
+	if !ok {
+		return fmt.Sprintf("you may hold at most %d subscriptions", maxSubs)
+	}
+	return "subscribed to #" + p.Text + ". New links come to your private chat with me"
+}
+
+func (s *Service) listSubscriptions(ctx context.Context, from From) string {
+	if !s.mayRead(from) {
+		return rateLimited
+	}
+	patterns, err := s.st.Patterns(ctx, from.ID)
+	if err != nil {
+		return "error: try again later"
+	}
+	if len(patterns) == 0 {
+		return "none"
+	}
+	return "subscriptions:\n#" + strings.Join(patterns, "\n#")
+}
+
+// RunNotifier announces new links until ctx ends.
+func (s *Service) RunNotifier(ctx context.Context, send Sender, log *slog.Logger) {
+	for ctx.Err() == nil {
+		if err := s.Notify(ctx, send); err != nil && ctx.Err() == nil {
+			log.Warn("notify failed", "err", err)
+		}
+		sleep(ctx, notifyEvery)
+	}
+}
+
+// Notify sends one message to every subscriber with new links. A failure for one subscriber
+// does not hold back the others.
+func (s *Service) Notify(ctx context.Context, send Sender) error {
+	subs, err := s.st.Waiting(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, sub := range subs {
+		if err := s.notifyOne(ctx, sub, send); err != nil {
+			errs = append(errs, fmt.Errorf("subscriber %d: %w", sub.User, err))
+		}
+		sleep(ctx, sendGap)
+	}
+	return errors.Join(errs...)
+}
+
+// notifyOne sends one subscriber's next batch. What fails for a passing reason stays queued.
+// A batch nobody can receive is dropped, and the subscription stays.
+func (s *Service) notifyOne(ctx context.Context, sub store.Subscriber, send Sender) error {
+	role, err := s.role(ctx, sub.User)
+	if err != nil {
+		return err
+	}
+	links, err := s.st.Unsent(ctx, sub.User, s.cfg.PageSize)
+	if err != nil || len(links) == 0 {
+		return err
+	}
+	if role&store.RoleRead == 0 {
+		return s.st.MarkSent(ctx, sub.User, links, s.cfg.Now())
+	}
+	text, fit := notice(links)
+	err = send(ctx, sub.Addr, text)
+	if err != nil && !errors.Is(err, ErrUnreachable) {
+		return err
+	}
+	return errors.Join(err, s.st.MarkSent(ctx, sub.User, links[:fit], s.cfg.Now()))
+}
+
+// notice writes the message for new links and reports how many of them fit in it.
+func notice(links []store.Link) (string, int) {
+	var b strings.Builder
+	b.WriteString("new links:")
+	for i, l := range links {
+		line := resultLine(l)
+		if b.Len()+len(line)+1 > maxReply {
+			return b.String(), i
+		}
+		b.WriteString("\n" + line)
+	}
+	return b.String(), len(links)
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-time.After(d):
+	case <-ctx.Done():
+	}
+}

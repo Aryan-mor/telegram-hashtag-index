@@ -1,4 +1,4 @@
-// Package store keeps the links and the allowlist in SQLite.
+// Package store keeps the links, the allowlist and the subscriptions in SQLite.
 package store
 
 import (
@@ -126,6 +126,21 @@ CREATE TABLE IF NOT EXISTS members(
   id   INTEGER PRIMARY KEY,
   role INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subs(
+  user_id INTEGER NOT NULL,
+  pattern TEXT    NOT NULL,
+  addr    TEXT    NOT NULL,
+  PRIMARY KEY(user_id, pattern)
+);
+CREATE TABLE IF NOT EXISTS queue(
+  user_id INTEGER NOT NULL,
+  link_id INTEGER NOT NULL,
+  chan    TEXT    NOT NULL,
+  msg     INTEGER NOT NULL,
+  sent    INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(user_id, chan, msg)
+);
+CREATE INDEX IF NOT EXISTS queue_unsent ON queue(user_id, link_id) WHERE sent=0;
 `
 
 // Open opens or creates the database file.
@@ -275,12 +290,27 @@ func (s *Store) Pending(ctx context.Context, limit int) ([]Link, error) {
 	return scan(rows)
 }
 
-// MarkVerified records that a post exists and what it holds.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// MarkVerified records that a post exists and what it holds, and queues it for subscribers.
 func (s *Store) MarkVerified(ctx context.Context, id int64, c Check, now time.Time) error {
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Before the update: queueNotices needs to see that the link was never verified.
+	if err := queueNotices(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
 		`UPDATE links SET status='verified', kind=?, size=?, duration=?, mime=?, checked_at=?, tries=tries+1 WHERE id=?`,
-		c.Kind, c.Size, c.Duration, c.Mime, now.Unix(), id)
-	return err
+		c.Kind, c.Size, c.Duration, c.Mime, now.Unix(), id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // MarkDead records that a post is gone or unreadable for good.
