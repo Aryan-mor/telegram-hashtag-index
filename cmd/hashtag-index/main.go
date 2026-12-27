@@ -106,6 +106,7 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		Open:          os.Getenv("OPEN") != "false",
 		MaxPending:    envInt("MAX_PENDING", 5000),
 		MaxPerTag:     envInt("MAX_PER_TAG", 100),
+		MaxPerSender:  envInt("MAX_PER_SENDER", 10),
 		ItemsPerMin:   envInt("ITEMS_PER_MIN", 30),
 		QueriesPerMin: envInt("QUERIES_PER_MIN", 30),
 		PageSize:      envInt("PAGE_SIZE", 30),

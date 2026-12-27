@@ -45,7 +45,8 @@ added), `/del #tag link`, `/recheck <kind>` (queue verified links of that kind f
 ## Rules for members
 
 - Writers may submit 30 links per minute and readers may run 30 searches per minute (set with
-  `ITEMS_PER_MIN` and `QUERIES_PER_MIN`). A tag holds at most 100 links.
+  `ITEMS_PER_MIN` and `QUERIES_PER_MIN`). A tag holds at most 100 links, and one sender may own 10 of
+  them (`MAX_PER_TAG`, `MAX_PER_SENDER`; admins have no such limit). Dead links do not count.
 - The bot answers commands only. It never answers plain text, so two bots cannot start a
   conversation with it, and no reply starts with `/` or `#`.
 - Send many links in one message instead of many messages. One message can hold 30 lines.

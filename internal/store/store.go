@@ -72,6 +72,8 @@ const (
 	Full
 	// Busy means too many links wait for a check.
 	Busy
+	// Taken means this sender already holds as many links under the tag as one sender may.
+	Taken
 )
 
 // Check is what the verifier learned about a post.
@@ -145,9 +147,17 @@ func Open(path string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// Add stores a pending link. A tag holds at most maxPerTag links, and at most maxPending
-// links may wait for a check at once (zero means no limit).
-func (s *Store) Add(ctx context.Context, t string, ref link.Ref, by int64, maxPerTag, maxPending int, now time.Time) (AddResult, error) {
+// Limits bound what Add stores. Zero means no limit.
+type Limits struct {
+	// PerTag is the most links one tag holds, and PerSender how many of them one sender may own.
+	// A dead link counts in neither, so it does not keep a tag full.
+	PerTag, PerSender int
+	// Pending is how many links may wait for a check at once.
+	Pending int
+}
+
+// Add stores a pending link.
+func (s *Store) Add(ctx context.Context, t string, ref link.Ref, by int64, max Limits, now time.Time) (AddResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -162,19 +172,23 @@ func (s *Store) Add(ctx context.Context, t string, ref link.Ref, by int64, maxPe
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, err
 	}
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM links WHERE tag=?`, t).Scan(&n); err != nil {
+	var n, own int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN added_by=? THEN 1 END)
+		FROM links WHERE tag=? AND status<>'dead'`, by, t).Scan(&n, &own); err != nil {
 		return 0, err
 	}
-	if n >= maxPerTag {
+	if max.PerSender > 0 && own >= max.PerSender {
+		return Taken, nil
+	}
+	if max.PerTag > 0 && n >= max.PerTag {
 		return Full, nil
 	}
-	if maxPending > 0 {
+	if max.Pending > 0 {
 		var p int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM links WHERE status='pending'`).Scan(&p); err != nil {
 			return 0, err
 		}
-		if p >= maxPending {
+		if p >= max.Pending {
 			return Busy, nil
 		}
 	}

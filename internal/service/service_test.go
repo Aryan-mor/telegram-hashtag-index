@@ -428,3 +428,34 @@ func TestRecheck(t *testing.T) {
 		t.Errorf("after the new check: %q", got)
 	}
 }
+
+func TestOneSenderCannotFillATagAndDeadLinksFreeTheirPlace(t *testing.T) {
+	r := newRig(t, func(c *Config) { c.MaxPerSender = 2 })
+	add := func(id int64, msg int) string {
+		return r.say(id, true, fmt.Sprintf("/add #tm_m_603 https://t.me/chan1/%d", msg))
+	}
+	const other = int64(5)
+	r.st.SetRole(context.Background(), other, store.RoleWrite)
+	add(writer, 1)
+	add(writer, 2)
+	if got := add(writer, 3); !strings.HasPrefix(got, "added 0") || !strings.Contains(got, "one sender") {
+		t.Fatalf("third link of one sender: %q", got)
+	}
+	// The tag holds 3 in this rig: the other sender gets the last place.
+	if got := add(other, 4); !strings.HasPrefix(got, "added 1") {
+		t.Fatalf("other sender: %q", got)
+	}
+	if got := add(other, 5); !strings.Contains(got, "is full") {
+		t.Fatalf("full tag: %q", got)
+	}
+	pending, err := r.st.Pending(context.Background(), 1)
+	if err != nil || len(pending) != 1 {
+		t.Fatal(pending, err)
+	}
+	if err := r.st.MarkDead(context.Background(), pending[0].ID, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := add(writer, 3); !strings.HasPrefix(got, "added 1") {
+		t.Fatalf("after one link died: %q", got)
+	}
+}

@@ -25,6 +25,9 @@ type Config struct {
 	Open bool
 	// MaxPerTag is the most links one tag can hold.
 	MaxPerTag int
+	// MaxPerSender is the most links under one tag that one sender may own, so that nobody fills
+	// a tag alone. Admins have no such limit. Zero means no limit.
+	MaxPerSender int
 	// MaxPending is how many links may wait for a check at once. Zero means no limit.
 	MaxPending int
 	// ItemsPerMin is how many links one sender may submit per minute.
@@ -174,6 +177,10 @@ func (s *Service) add(ctx context.Context, from From, body string) string {
 func (s *Service) addLines(ctx context.Context, from From, lines []string) string {
 	now := s.cfg.Now()
 	granted := s.lim.take("w:"+strconv.FormatInt(from.ID, 10), len(lines), s.cfg.ItemsPerMin, now)
+	limits := store.Limits{PerTag: s.cfg.MaxPerTag, PerSender: s.cfg.MaxPerSender, Pending: s.cfg.MaxPending}
+	if s.cfg.Admins[from.ID] {
+		limits.PerSender = 0
+	}
 
 	var added, dup, bad, full int
 	var notes []string
@@ -190,7 +197,7 @@ func (s *Service) addLines(ctx context.Context, from From, lines []string) strin
 			continue
 		}
 		for _, t := range tags {
-			res, err := s.st.Add(ctx, t, ref, from.ID, s.cfg.MaxPerTag, s.cfg.MaxPending, now)
+			res, err := s.st.Add(ctx, t, ref, from.ID, limits, now)
 			if err != nil {
 				bad++
 				note(i, "storage error")
@@ -204,6 +211,9 @@ func (s *Service) addLines(ctx context.Context, from From, lines []string) strin
 			case store.Full:
 				full++
 				note(i, "#"+t+" is full")
+			case store.Taken:
+				full++
+				note(i, "you hold as many links under #"+t+" as one sender may")
 			case store.Busy:
 				full++
 				note(i, "too many links wait for a check, try later")
